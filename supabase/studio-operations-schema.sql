@@ -1,57 +1,50 @@
--- CrowRules Studios Operations Center schema (review before applying).
--- Uses app_metadata for authorization. Never authorize with user_metadata.
-create table if not exists public.studio_projects (
- id uuid primary key default gen_random_uuid(),
- title text not null,
- slug text not null unique,
- category text not null default 'Film',
- logline text not null default '',
- synopsis text not null default '',
- status text not null default 'in_development' check (status in ('concept','in_development','pre_production','in_production','post_production','released','archived')),
- visibility text not null default 'private' check (visibility in ('private','public')),
- hero_image_url text,
- release_date date,
- created_at timestamptz not null default now(),
- updated_at timestamptz not null default now()
+-- CrowRules Studios integration with the EXISTING CrowRules Supabase schema.
+-- This is additive: it does not create duplicate studio tables or modify shared Auth settings.
+-- Existing public catalogue tables: public.studio_projects, public.studio_production_areas,
+-- public.studio_project_inquiries. Existing administrator registry: public.cr_admins.
+-- Admin authorization is based on an active cr_admins row, not user-editable user_metadata.
+-- No service_role or secret key is used by the browser.
+
+-- Allow active CrowRules administrators to manage the shared studio catalogue.
+drop policy if exists "studio_projects_crowrules_admin_manage" on public.studio_projects;
+create policy "studio_projects_crowrules_admin_manage"
+on public.studio_projects
+for all
+to authenticated
+using (
+  exists (
+    select 1 from public.cr_admins a
+    where a.user_id = (select auth.uid())
+      and a.is_active = true
+  )
+)
+with check (
+  exists (
+    select 1 from public.cr_admins a
+    where a.user_id = (select auth.uid())
+      and a.is_active = true
+  )
 );
-create table if not exists public.studio_updates (
- id uuid primary key default gen_random_uuid(),
- project_id uuid references public.studio_projects(id) on delete set null,
- title text not null,
- body text not null,
- visibility text not null default 'private' check (visibility in ('private','public')),
- published_at timestamptz,
- created_at timestamptz not null default now()
+
+-- Allow active CrowRules administrators to see project inquiries in the private console.
+drop policy if exists "studio_project_inquiries_crowrules_admin_read" on public.studio_project_inquiries;
+create policy "studio_project_inquiries_crowrules_admin_read"
+on public.studio_project_inquiries
+for select
+to authenticated
+using (
+  exists (
+    select 1 from public.cr_admins a
+    where a.user_id = (select auth.uid())
+      and a.is_active = true
+  )
 );
-create table if not exists public.studio_gallery_assets (
- id uuid primary key default gen_random_uuid(),
- project_id uuid references public.studio_projects(id) on delete set null,
- title text not null,
- image_url text not null,
- alt_text text not null default '',
- sort_order integer not null default 0,
- visibility text not null default 'private' check (visibility in ('private','public')),
- created_at timestamptz not null default now()
-);
-create index if not exists studio_projects_status_idx on public.studio_projects(status);
-create index if not exists studio_updates_project_idx on public.studio_updates(project_id);
-create index if not exists studio_gallery_project_idx on public.studio_gallery_assets(project_id, sort_order);
-alter table public.studio_projects enable row level security;
-alter table public.studio_updates enable row level security;
-alter table public.studio_gallery_assets enable row level security;
--- Public visitors see only records explicitly published as public.
-drop policy if exists "Public can view published studio projects" on public.studio_projects;
-create policy "Public can view published studio projects" on public.studio_projects for select to anon, authenticated using (visibility = 'public' and status = 'released');
-drop policy if exists "Studio admins manage projects" on public.studio_projects;
-create policy "Studio admins manage projects" on public.studio_projects for all to authenticated using ((select auth.jwt() -> 'app_metadata' ->> 'studio_role') = 'admin') with check ((select auth.jwt() -> 'app_metadata' ->> 'studio_role') = 'admin');
-drop policy if exists "Public can view published studio updates" on public.studio_updates;
-create policy "Public can view published studio updates" on public.studio_updates for select to anon, authenticated using (visibility = 'public');
-drop policy if exists "Studio admins manage updates" on public.studio_updates;
-create policy "Studio admins manage updates" on public.studio_updates for all to authenticated using ((select auth.jwt() -> 'app_metadata' ->> 'studio_role') = 'admin') with check ((select auth.jwt() -> 'app_metadata' ->> 'studio_role') = 'admin');
-drop policy if exists "Public can view published gallery assets" on public.studio_gallery_assets;
-create policy "Public can view published gallery assets" on public.studio_gallery_assets for select to anon, authenticated using (visibility = 'public');
-drop policy if exists "Studio admins manage gallery assets" on public.studio_gallery_assets;
-create policy "Studio admins manage gallery assets" on public.studio_gallery_assets for all to authenticated using ((select auth.jwt() -> 'app_metadata' ->> 'studio_role') = 'admin') with check ((select auth.jwt() -> 'app_metadata' ->> 'studio_role') = 'admin');
--- Grant only the operations used by the browser client; RLS remains authoritative.
-grant select on public.studio_projects, public.studio_updates, public.studio_gallery_assets to anon;
-grant select, insert, update, delete on public.studio_projects, public.studio_updates, public.studio_gallery_assets to authenticated;
+
+-- Explicit API grants; RLS remains the row-level security boundary.
+grant select on public.studio_projects to anon, authenticated;
+grant insert, update, delete on public.studio_projects to authenticated;
+grant select, insert on public.studio_project_inquiries to anon, authenticated;
+grant select on public.studio_project_inquiries to authenticated;
+
+-- Public portfolio records continue to use the existing policy:
+-- is_public = true AND status <> 'archived'. The website further filters to status='released'.
